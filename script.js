@@ -16,13 +16,9 @@ const CONFIG = {
   GEO_API: 'https://geocoding-api.open-meteo.com/v1/search',
   // Reverse geocoding přes nominatim
   REVERSE_GEO: 'https://nominatim.openstreetmap.org/reverse',
-  // Délka cache (ms) — 10 minut
-  CACHE_TTL: 10 * 60 * 1000,
   // Klíče pro localStorage
   STORAGE: {
-    LAST_LOC:   'wf_last_location',
     THEME:      'wf_theme',
-    LAST_DATA:  'wf_last_data',
     SAVED_LOCATIONS: 'wf_saved_locations',
     SELECTED_LOCATION_ID: 'wf_selected_location_id',
     MANUAL_LOC: 'wf_manual_city',
@@ -168,13 +164,9 @@ const WMO = {
 
 const state = {
   currentData: null,  // poslední data z API
-  lastCoords: null,   // {lat, lon, name}
   theme: 'auto',      // 'light' | 'dark' | 'auto'
   searchTimeout: null,
 };
-
-let swipeStartX = 0;
-let swipeCurrentX = 0;
 
 // ============================================================
 //  DOM REFERENCE
@@ -192,7 +184,6 @@ const DOM = {
   updatedTime:   $('updated-time'),
   mainIcon:      $('main-weather-icon'),
   weatherScene:  $('weather-scene'),
-  currentCard:   $('current-card'),
   tempMain:      $('temp-main'),
   tempFeels:     $('temp-feels'),
   weatherDesc:   $('weather-desc'),
@@ -207,7 +198,6 @@ const DOM = {
   searchInput:   $('city-search'),
   searchResults: $('search-results'),
   searchClear:   $('search-clear'),
-  locationCards: $('location-cards'),
   themeToggle:   $('theme-toggle'),
   gpsBtn:        $('gps-btn'),
   metaTheme:     $('meta-theme-color'),
@@ -220,18 +210,26 @@ const DOM = {
 /** Zformátuje hodiny do "HH:MM" */
 function fmtTime(dateStr) {
   const d = new Date(dateStr);
-  return d.toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' });
+  const timezone = state.currentData?.timezone;
+  return new Intl.DateTimeFormat('cs-CZ', {
+    hour: '2-digit', minute: '2-digit', ...(timezone ? { timeZone: timezone } : {})
+  }).format(d);
 }
 
 /** Zformátuje den v týdnu */
-function fmtDay(dateStr) {
-  const d = new Date(dateStr);
-  const today = new Date();
-  if (d.toDateString() === today.toDateString()) return 'Dnes';
-  const tomorrow = new Date(today);
-  tomorrow.setDate(today.getDate() + 1);
-  if (d.toDateString() === tomorrow.toDateString()) return 'Zítra';
-  return d.toLocaleDateString('cs-CZ', { weekday: 'long' });
+function fmtDay(dateStr, timezone) {
+  const [year, month, day] = dateStr.slice(0, 10).split('-').map(Number);
+  const dateKey = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const todayParts = new Intl.DateTimeFormat('en-CA', {
+    year: 'numeric', month: '2-digit', day: '2-digit', ...(timezone ? { timeZone: timezone } : {})
+  }).formatToParts(new Date());
+  const today = Object.fromEntries(todayParts.filter(part => part.type !== 'literal').map(part => [part.type, part.value]));
+  const todayKey = `${today.year}-${today.month}-${today.day}`;
+  if (dateKey === todayKey) return 'Dnes';
+  const tomorrowDate = new Date(Date.UTC(Number(today.year), Number(today.month) - 1, Number(today.day) + 1));
+  const tomorrowKey = tomorrowDate.toISOString().slice(0, 10);
+  if (dateKey === tomorrowKey) return 'Zítra';
+  return new Intl.DateTimeFormat('cs-CZ', { weekday: 'long', timeZone: 'UTC' }).format(new Date(Date.UTC(year, month - 1, day, 12)));
 }
 
 /** Kapitalizuje první písmeno */
@@ -287,10 +285,19 @@ function applyWeatherScene(iconName) {
 
 function applyTheme(theme) {
   state.theme = theme;
-  const isDark = theme === 'dark' ||
-    (theme === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  let isDark = theme === 'dark';
+  if (theme === 'auto') isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+  if (theme === 'time') {
+    let range = { start: 7, end: 20 };
+    try { range = { ...range, ...JSON.parse(localStorage.getItem('wf_time_range') || '{}') }; } catch { /* use defaults */ }
+    const hour = new Date().getHours();
+    const start = Number(range.start);
+    const end = Number(range.end);
+    const isLight = start < end ? hour >= start && hour < end : hour >= start || hour < end;
+    isDark = !isLight;
+  }
   document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
-  DOM.metaTheme.content = isDark ? '#0B1121' : '#3B82F6';
+  if (DOM.metaTheme) DOM.metaTheme.content = isDark ? '#0B1121' : '#3B82F6';
   localStorage.setItem(CONFIG.STORAGE.THEME, theme);
 }
 
@@ -440,18 +447,17 @@ function renderCurrent(data, cityName) {
 /** Vykreslí hodinovou předpověď */
 function renderHourly(data) {
   const { hourly, current } = data;
-  const now = new Date(current.time);
-  const nowHour = now.getHours();
+  if (!hourly?.time?.length) return;
+  const now = new Date(current.time).getTime();
 
   // Najdeme aktuální index
-  const startIdx = hourly.time.findIndex(t => new Date(t) >= now);
-  if (startIdx === -1) return;
+  const nextIdx = hourly.time.findIndex(t => new Date(t).getTime() > now);
+  const startIdx = nextIdx === -1 ? hourly.time.length - 1 : Math.max(0, nextIdx - 1);
 
   const items = [];
   // Zobrazíme 24 hodin od teď
   for (let i = startIdx; i < Math.min(startIdx + 24, hourly.time.length); i++) {
-    const t = new Date(hourly.time[i]);
-    const hr = t.getHours();
+    const timeLabel = fmtTime(hourly.time[i]);
     const isNow = i === startIdx;
     const code = hourly.weather_code[i];
     const info = WMO.getInfo(code);
@@ -461,7 +467,7 @@ function renderHourly(data) {
     div.className = `hourly-item${isNow ? ' current-hour' : ''}`;
     div.setAttribute('role', 'listitem');
     div.innerHTML = `
-      <span class="hourly-time">${isNow ? 'Nyní' : (hr < 10 ? '0' + hr : hr) + ':00'}</span>
+      <span class="hourly-time">${isNow ? 'Nyní' : timeLabel}</span>
       <span class="hourly-icon">${WMO.getSVG(info.icon, 28)}</span>
       <span class="hourly-temp">${Math.round(hourly.temperature_2m[i])}°</span>
       ${precip > 0 ? `<span class="hourly-precip">💧 ${precip}%</span>` : '<span class="hourly-precip" aria-hidden="true">&nbsp;</span>'}
@@ -478,7 +484,7 @@ function renderDaily(data) {
   const { daily } = data;
 
   DOM.dailyList.innerHTML = '';
-  daily.time.forEach((dateStr, i) => {
+  (daily?.time || []).forEach((dateStr, i) => {
     const code = daily.weather_code[i];
     const info = WMO.getInfo(code);
     const max  = Math.round(daily.temperature_2m_max[i]);
@@ -488,7 +494,7 @@ function renderDaily(data) {
     div.className = 'daily-item';
     div.setAttribute('role', 'listitem');
     div.innerHTML = `
-      <span class="daily-day">${capitalize(fmtDay(dateStr))}</span>
+      <span class="daily-day">${capitalize(fmtDay(dateStr, data.timezone))}</span>
       <span class="daily-icon">${WMO.getSVG(info.icon, 32)}</span>
       <div class="daily-temps">
         <span class="daily-high">${max}°</span>
@@ -509,202 +515,44 @@ function showApp() {
 }
 
 // ============================================================
-//  CACHE
+//  SINGLE SAVED LOCATION
 // ============================================================
 
-function saveCache(coords, cityName, weatherData) {
-  try {
-    localStorage.setItem(CONFIG.STORAGE.LAST_LOC, JSON.stringify({ ...coords, name: cityName }));
-    localStorage.setItem(CONFIG.STORAGE.LAST_DATA, JSON.stringify({
-      ts: Date.now(),
-      city: cityName,
-      coords,
-      data: weatherData,
-    }));
-  } catch (e) {
-    console.warn('Cache save failed:', e);
-  }
-}
-
-function loadCache() {
-  try {
-    const raw = localStorage.getItem(CONFIG.STORAGE.LAST_DATA);
-    if (!raw) return null;
-    const cached = JSON.parse(raw);
-    if (Date.now() - cached.ts < CONFIG.CACHE_TTL) return cached;
-  } catch { /* ignore */ }
-  return null;
-}
-
-function loadLastLocation() {
-  try {
-    const raw = localStorage.getItem(CONFIG.STORAGE.LAST_LOC);
-    return raw ? JSON.parse(raw) : null;
-  } catch { return null; }
-}
-
-function loadSavedLocations() {
+function loadSavedLocation() {
   const raw = localStorage.getItem(CONFIG.STORAGE.SAVED_LOCATIONS);
   if (!raw) {
     const legacy = localStorage.getItem(CONFIG.STORAGE.MANUAL_LOC);
-    if (!legacy) return [];
+    if (!legacy) return null;
     try {
       const parsed = JSON.parse(legacy);
       if (parsed?.name) {
-        const migrated = [{ id: 'city-legacy', type: 'city', name: parsed.name, lat: parsed.lat, lon: parsed.lon }];
-        localStorage.setItem(CONFIG.STORAGE.SAVED_LOCATIONS, JSON.stringify(migrated));
-        localStorage.setItem(CONFIG.STORAGE.SELECTED_LOCATION_ID, migrated[0].id);
+        const migrated = { id: `city-${parsed.name}-${parsed.lat}-${parsed.lon}`, type: 'city', name: parsed.name, lat: parsed.lat, lon: parsed.lon };
+        localStorage.setItem(CONFIG.STORAGE.SAVED_LOCATIONS, JSON.stringify([migrated]));
+        localStorage.setItem(CONFIG.STORAGE.SELECTED_LOCATION_ID, migrated.id);
         localStorage.removeItem(CONFIG.STORAGE.MANUAL_LOC);
         return migrated;
       }
     } catch {
-      return [];
+      return null;
     }
-    return [];
+    return null;
   }
 
   try {
-    return JSON.parse(raw);
-  } catch { return []; }
+    const locations = JSON.parse(raw);
+    const valid = Array.isArray(locations) ? locations.filter(location => location && location.id && location.type) : [];
+    const selectedId = localStorage.getItem(CONFIG.STORAGE.SELECTED_LOCATION_ID);
+    const selected = valid.find(location => location.id === selectedId) || valid[0] || null;
+    if (selected) {
+      localStorage.setItem(CONFIG.STORAGE.SAVED_LOCATIONS, JSON.stringify([selected]));
+      localStorage.setItem(CONFIG.STORAGE.SELECTED_LOCATION_ID, selected.id);
+    }
+    return selected;
+  } catch { return null; }
 }
 
 function loadSelectedLocation() {
-  const locations = loadSavedLocations();
-  const selectedId = localStorage.getItem(CONFIG.STORAGE.SELECTED_LOCATION_ID);
-  const selected = locations.find(location => location.id === selectedId);
-  if (selected) return selected;
-  return locations[0] || { id: 'gps', type: 'gps', name: 'GPS', country: 'Aktuální poloha' };
-}
-
-function renderLocationCards() {
-  const container = DOM.locationCards;
-  if (!container) return;
-
-  const locations = loadSavedLocations();
-  const selectedId = localStorage.getItem(CONFIG.STORAGE.SELECTED_LOCATION_ID);
-
-  if (!locations.length) {
-    container.innerHTML = '<div class="main-location-empty">Přidejte si polohu v nastavení</div>';
-    return;
-  }
-
-  container.innerHTML = '';
-  locations.forEach(location => {
-    const card = document.createElement('button');
-    card.type = 'button';
-    card.className = `main-location-card${location.id === selectedId ? ' is-selected' : ''}`;
-    card.innerHTML = `
-      <strong>${location.type === 'gps' ? 'GPS' : location.name}</strong>
-      <span>${location.type === 'gps' ? 'Aktuální poloha' : (location.country || 'Město')}</span>
-    `;
-
-    card.addEventListener('click', () => {
-      activateLocation(location);
-    });
-
-    container.appendChild(card);
-  });
-}
-
-async function activateLocation(location) {
-  localStorage.setItem(CONFIG.STORAGE.SELECTED_LOCATION_ID, location.id);
-  renderLocationCards();
-
-  if (location.type === 'city') {
-    DOM.splashStatus && (DOM.splashStatus.textContent = `Načítám data pro ${location.name}…`);
-    await loadWeatherForCoords(location.lat, location.lon, location.name);
-    return;
-  }
-
-  try {
-    DOM.splashStatus && (DOM.splashStatus.textContent = 'Zjišťuji vaši polohu…');
-    const { lat, lon } = await getGPSLocation();
-    await loadWeatherForCoords(lat, lon);
-  } catch (gpsErr) {
-    console.warn('GPS card selection failed:', gpsErr);
-    showApp();
-    showError(gpsErr.message || 'Nepodařilo se načíst polohu.');
-  }
-}
-
-async function switchLocation(direction) {
-  const locations = loadSavedLocations();
-  if (!locations.length) return;
-
-  const selectedId = localStorage.getItem(CONFIG.STORAGE.SELECTED_LOCATION_ID);
-  const currentIndex = locations.findIndex(location => location.id === selectedId);
-  const nextIndex = (currentIndex + direction + locations.length) % locations.length;
-  const nextLocation = locations[nextIndex];
-
-  if (nextLocation) {
-    await activateLocation(nextLocation);
-  }
-}
-
-function attachSwipeNavigation() {
-  const card = DOM.currentCard;
-  if (!card) return;
-
-  card.addEventListener('pointerdown', event => {
-    swipeStartX = event.clientX;
-    swipeCurrentX = event.clientX;
-    card.classList.add('is-dragging');
-    card.setPointerCapture?.(event.pointerId);
-  });
-
-  card.addEventListener('pointermove', event => {
-    if (event.pointerType === 'mouse' && event.buttons !== 1) return;
-    swipeCurrentX = event.clientX;
-    const delta = swipeCurrentX - swipeStartX;
-    if (Math.abs(delta) > 6) {
-      card.style.transform = `translateX(${delta}px)`;
-      card.style.transition = 'none';
-    }
-  });
-
-  card.addEventListener('touchstart', event => {
-    if (event.touches.length !== 1) return;
-    swipeStartX = event.touches[0].clientX;
-    swipeCurrentX = event.touches[0].clientX;
-    card.classList.add('is-dragging');
-  }, { passive: true });
-
-  card.addEventListener('touchmove', event => {
-    if (event.touches.length !== 1) return;
-    swipeCurrentX = event.touches[0].clientX;
-    const delta = swipeCurrentX - swipeStartX;
-    if (Math.abs(delta) > 6) {
-      card.style.transform = `translateX(${delta}px)`;
-      card.style.transition = 'none';
-    }
-  }, { passive: true });
-
-  const resetSwipe = () => {
-    card.classList.remove('is-dragging');
-    card.style.transition = 'transform var(--dur-fast) var(--ease)';
-    card.style.transform = '';
-  };
-
-  card.addEventListener('pointerup', async event => {
-    const delta = swipeCurrentX - swipeStartX;
-    resetSwipe();
-    if (Math.abs(delta) > 70) {
-      await switchLocation(delta < 0 ? 1 : -1);
-    }
-    card.releasePointerCapture?.(event.pointerId);
-  });
-
-  card.addEventListener('touchend', async () => {
-    const delta = swipeCurrentX - swipeStartX;
-    resetSwipe();
-    if (Math.abs(delta) > 70) {
-      await switchLocation(delta < 0 ? 1 : -1);
-    }
-  });
-
-  card.addEventListener('touchcancel', resetSwipe);
-  card.addEventListener('pointerleave', resetSwipe);
-  card.addEventListener('pointercancel', resetSwipe);
+  return loadSavedLocation() || { id: 'gps', type: 'gps', name: 'GPS', country: 'Aktuální poloha' };
 }
 
 // ============================================================
@@ -712,20 +560,21 @@ function attachSwipeNavigation() {
 // ============================================================
 
 async function loadWeatherForCoords(lat, lon, cityName = null) {
+  const requestId = (state.weatherRequestId || 0) + 1;
+  state.weatherRequestId = requestId;
   try {
     // Zjistíme název města (pokud neznáme)
     if (!cityName) {
       DOM.splashStatus && (DOM.splashStatus.textContent = 'Načítám název místa…');
       cityName = await reverseGeocode(lat, lon);
     }
+    if (requestId !== state.weatherRequestId) return;
 
     DOM.splashStatus && (DOM.splashStatus.textContent = 'Načítám data o počasí…');
     const weatherData = await fetchWeather(lat, lon);
+    if (requestId !== state.weatherRequestId) return;
 
-    // Uložit do cache
-    saveCache({ lat, lon }, cityName, weatherData);
     state.currentData = weatherData;
-    state.lastCoords = { lat, lon, name: cityName };
 
     // Vykreslit
     renderCurrent(weatherData, cityName);
@@ -748,14 +597,6 @@ async function init() {
   // 1. Načíst theme
   const savedTheme = localStorage.getItem(CONFIG.STORAGE.THEME) || 'auto';
   applyTheme(savedTheme);
-  renderLocationCards();
-  attachSwipeNavigation();
-
-  window.addEventListener('storage', event => {
-    if (event.key === CONFIG.STORAGE.SAVED_LOCATIONS || event.key === CONFIG.STORAGE.SELECTED_LOCATION_ID) {
-      renderLocationCards();
-    }
-  });
 
   const selectedLocation = loadSelectedLocation();
   if (selectedLocation?.type === 'city') {
@@ -764,52 +605,15 @@ async function init() {
     return;
   }
 
-  // 2. Zkusit cache
-  const cached = loadCache();
-  if (cached) {
-    // Zobrazíme ihned z cache, pak případně refresh
-    renderCurrent(cached.data, cached.city);
-    renderHourly(cached.data);
-    renderDaily(cached.data);
-    state.currentData = cached.data;
-    state.lastCoords = { ...cached.coords, name: cached.city };
-    showApp();
-    // Tiché obnovení dat na pozadí
-    refreshInBackground(cached.coords.lat, cached.coords.lon, cached.city);
-    return;
-  }
-
-  // 3. Zkusit GPS
+  // GPS mode always resolves the current device location; never reuse a city cache.
   try {
     DOM.splashStatus.textContent = 'Zjišťuji vaši polohu…';
     const { lat, lon } = await getGPSLocation();
     await loadWeatherForCoords(lat, lon);
   } catch (gpsErr) {
     console.warn('GPS failed:', gpsErr);
-    // 4. Fallback: poslední uložená poloha
-    const lastLoc = loadLastLocation();
-    if (lastLoc) {
-      DOM.splashStatus.textContent = 'Používám poslední polohu…';
-      await loadWeatherForCoords(lastLoc.lat, lastLoc.lon, lastLoc.name);
-    } else {
-      // 5. Žádná data — zobrazit app s chybou
-      showApp();
-      showError(gpsErr.message + ' Vyhledejte město ručně.');
-    }
-  }
-}
-
-/** Tiché obnovení dat na pozadí (bez splash screenu) */
-async function refreshInBackground(lat, lon, cityName) {
-  try {
-    const weatherData = await fetchWeather(lat, lon);
-    saveCache({ lat, lon }, cityName, weatherData);
-    state.currentData = weatherData;
-    renderCurrent(weatherData, cityName);
-    renderHourly(weatherData);
-    renderDaily(weatherData);
-  } catch (e) {
-    console.warn('Background refresh failed:', e);
+    showApp();
+    showError(gpsErr.message + ' Vyhledejte město ručně.');
   }
 }
 
@@ -824,6 +628,9 @@ if (DOM.gpsBtn) {
     try {
       const { lat, lon } = await getGPSLocation();
       const cityName = await reverseGeocode(lat, lon);
+      const gpsLocation = { id: 'gps', type: 'gps', name: 'GPS', country: 'Aktuální poloha' };
+      localStorage.setItem(CONFIG.STORAGE.SAVED_LOCATIONS, JSON.stringify([gpsLocation]));
+      localStorage.setItem(CONFIG.STORAGE.SELECTED_LOCATION_ID, gpsLocation.id);
       await loadWeatherForCoords(lat, lon, cityName);
     } catch (err) {
       showError(err.message);
@@ -846,6 +653,7 @@ if (DOM.themeToggle) {
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
   if (state.theme === 'auto') applyTheme('auto');
 });
+setInterval(() => { if (state.theme === 'time') applyTheme('time'); }, 60000);
 
 // ============================================================
 //  VYHLEDÁVÁNÍ
@@ -856,6 +664,7 @@ DOM.searchInput.addEventListener('input', () => {
   DOM.searchClear.classList.toggle('hidden', val.length === 0);
 
   clearTimeout(state.searchTimeout);
+  state.searchRequestId = (state.searchRequestId || 0) + 1;
   if (val.length < 2) {
     DOM.searchResults.classList.add('hidden');
     return;
@@ -880,13 +689,17 @@ document.addEventListener('click', e => {
 });
 
 async function performSearch(query) {
+  const requestId = (state.searchRequestId || 0) + 1;
+  state.searchRequestId = requestId;
   DOM.searchResults.innerHTML = '<li class="loading-item" style="padding:13px 16px">Hledám…</li>';
   DOM.searchResults.classList.remove('hidden');
 
   try {
     const results = await searchCities(query);
+    if (requestId !== state.searchRequestId || DOM.searchInput.value.trim() !== query) return;
     renderSearchResults(results);
   } catch (err) {
+    if (requestId !== state.searchRequestId) return;
     DOM.searchResults.innerHTML = '<li class="no-result" style="padding:13px 16px">Vyhledávání selhalo.</li>';
   }
 }
@@ -903,15 +716,20 @@ function renderSearchResults(results) {
     li.setAttribute('role', 'option');
     li.setAttribute('tabindex', '0');
     const country = [r.admin1, r.country].filter(Boolean).join(', ');
-    li.innerHTML = `
-      <strong>${r.name}</strong>
-      <span class="result-country">${country}</span>
-    `;
+    const name = document.createElement('strong');
+    name.textContent = r.name;
+    const countryLabel = document.createElement('span');
+    countryLabel.className = 'result-country';
+    countryLabel.textContent = country;
+    li.append(name, countryLabel);
     const selectCity = () => {
       DOM.searchInput.value = '';
       DOM.searchClear.classList.add('hidden');
       DOM.searchResults.classList.add('hidden');
-      localStorage.setItem(CONFIG.STORAGE.MANUAL_LOC, JSON.stringify({ name: r.name, lat: r.latitude, lon: r.longitude }));
+      const locationId = `city-${r.name}-${r.latitude}-${r.longitude}`;
+      const location = { id: locationId, type: 'city', name: r.name, country: r.country, lat: r.latitude, lon: r.longitude };
+      localStorage.setItem(CONFIG.STORAGE.SAVED_LOCATIONS, JSON.stringify([location]));
+      localStorage.setItem(CONFIG.STORAGE.SELECTED_LOCATION_ID, locationId);
       loadWeatherForCoords(r.latitude, r.longitude, r.name);
     };
     li.addEventListener('click', selectCity);
