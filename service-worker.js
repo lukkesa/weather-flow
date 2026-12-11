@@ -5,7 +5,7 @@
 
 'use strict';
 
-const CACHE_VERSION = 'weatherflow-v1';
+const CACHE_VERSION = 'weatherflow-v3';
 const STATIC_CACHE  = `${CACHE_VERSION}-static`;
 const API_CACHE     = `${CACHE_VERSION}-api`;
 
@@ -13,10 +13,13 @@ const API_CACHE     = `${CACHE_VERSION}-api`;
 const STATIC_ASSETS = [
   './',
   './index.html',
+  './settings.html',
   './style.css',
   './script.js',
+  './settings.js',
   './manifest.json',
-  'https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600&family=Inter:wght@300;400;500;600;700&display=swap',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
 ];
 
 // ============================================================
@@ -25,10 +28,10 @@ const STATIC_ASSETS = [
 self.addEventListener('install', event => {
   console.log('[SW] Installing…');
   event.waitUntil(
-    caches.open(STATIC_CACHE).then(cache => {
-      return cache.addAll(STATIC_ASSETS).catch(err => {
-        // Ignoruj chyby u externích zdrojů (fonts)
-        console.warn('[SW] Some static assets could not be cached:', err);
+    caches.open(STATIC_CACHE).then(async cache => {
+      const results = await Promise.allSettled(STATIC_ASSETS.map(asset => cache.add(asset)));
+      results.forEach((result, index) => {
+        if (result.status === 'rejected') console.warn('[SW] Asset could not be cached:', STATIC_ASSETS[index]);
       });
     }).then(() => self.skipWaiting())
   );
