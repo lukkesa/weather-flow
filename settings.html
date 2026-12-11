@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#3B82F6" id="meta-theme-color" />
   <meta name="description" content="Nastavení WeatherFlow 2026" />
   <title>Nastavení | WeatherFlow 2026</title>
-  <link rel="stylesheet" href="style.css?v=20260611b" />
+  <link rel="stylesheet" href="style.css?v=20261211b" />
 </head>
 <body class="theme-auto settings-page">
   <div class="settings-shell">
@@ -25,7 +25,7 @@
       <section class="settings-section" aria-labelledby="theme-heading">
         <div class="settings-section__header">
           <h2 id="theme-heading">Vzhled</h2>
-          <p>Vyberte, jaký režim chcete používat.</p>
+          <p>Zvolte, jestli se má počasí načítat podle GPS, nebo pro jedno uložené město.</p>
         </div>
 
         <label class="settings-option">
@@ -124,8 +124,8 @@
 
       <section class="settings-section" aria-labelledby="city-heading">
         <div class="settings-section__header">
-          <h2 id="city-heading">Města</h2>
-          <p>Přidejte až 4 polohy a přepínejte mezi nimi jako mezi kartami.</p>
+          <h2 id="city-heading">Poloha</h2>
+          <p>Vyberte jedno město, nebo používejte aktuální polohu GPS.</p>
         </div>
 
         <div class="settings-city-block">
@@ -134,13 +134,12 @@
             <input id="manual-city" type="text" placeholder="Např. Praha" autocomplete="off" />
           </label>
           <ul id="city-suggestions" class="settings-suggestions" hidden></ul>
-          <div class="settings-location-actions">
-            <button id="add-gps-card" class="settings-city-button settings-city-button--secondary" type="button">+ GPS</button>
+          <div class="settings-gps-action">
+            <button id="use-gps" class="settings-city-button" type="button">Používat GPS</button>
           </div>
-          <p class="settings-hint">Kliknutím na kartu ji vyberete. Návrhy se přidají automaticky.</p>
+          <p class="settings-hint">Výběrem města uložíte jednu pevnou polohu. Tlačítko GPS přepne zpět na aktuální polohu.</p>
         </div>
 
-        <div id="saved-locations" class="settings-location-list" aria-live="polite"></div>
         <p id="city-settings-status" class="settings-status" role="status"></p>
       </section>
 
@@ -151,13 +150,13 @@
         </div>
         <div class="settings-info-card">
           <div><span class="settings-info-label">Název</span><strong>WeatherFlow</strong></div>
-          <div><span class="settings-info-label">Verze</span><strong>1.1.2</strong></div>
+          <div><span class="settings-info-label">Verze</span><strong>1.2.1</strong></div>
           <div><span class="settings-info-label">Build</span><strong>2026</strong></div>
         </div>
       </section>
     </main>
   </div>
 
-  <script src="settings.js?v=20260611b"></script>
+  <script src="settings.js?v=20261211b"></script>
 </body>
 </html>
